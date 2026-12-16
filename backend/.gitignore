@@ -5,7 +5,6 @@ backend/venv/
 
 # Environment Variables (Secrets)
 .env
-backend/.env.example
 backend/.env
 
 # Node Dependencies
