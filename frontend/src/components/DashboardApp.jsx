@@ -8,10 +8,27 @@ import {
   HeartHandshake, Calculator, Trophy, Footprints, Droplets, Heart,
   Check, Play, Pause, RotateCcw, Download, FileText, ShoppingCart,
   Plus, CircleGauge, MapPin, UsersRound, BriefcaseBusiness, Eye, Trash2,
-  MessageSquareText, BedDouble, Volume2, ShieldCheck, Printer, Clock, Activity, QrCode, Lock
+  MessageSquareText, BedDouble, Volume2, ShieldCheck, Printer, Clock, Activity, QrCode, Lock,
+  TestTube2, Syringe, Watch, Users, Link2, WifiOff
 } from 'lucide-react';
 import { auth } from '../firebase';
 import AiAssistantPanel from './AiAssistantPanel';
+import {
+  LabTrendsView,
+  VaccinationsView,
+  FamilyProfilesView,
+  WearablesSyncView,
+  MedicationAdherenceCard,
+  ShareDocumentModal,
+  AppointmentCalendarActions,
+} from './CareHubViews';
+import {
+  INITIAL_LAB_READINGS,
+  INITIAL_VACCINATIONS,
+  INITIAL_FAMILY_PROFILES,
+  INITIAL_WEARABLE_STATE,
+  buildInitialAdherenceState,
+} from '../utils/mvp';
 import {
   apiUrl,
   fetchApiHealth,
@@ -386,6 +403,42 @@ export default function DashboardApp({
   const [vaultSearch, setVaultSearch] = useState('');
   const [isAddDocOpen, setIsAddDocOpen] = useState(false);
   const [previewDocument, setPreviewDocument] = useState(null);
+  const [shareModalDoc, setShareModalDoc] = useState(null);
+
+  // MVP Care Hub state (per-UID offline-first persistence)
+  const [labReadings, setLabReadings] = usePersistentState(`${storagePrefix}_labs`, INITIAL_LAB_READINGS);
+  const [vaccinations, setVaccinations] = usePersistentState(`${storagePrefix}_vaccines`, INITIAL_VACCINATIONS);
+  const [familyProfiles, setFamilyProfiles] = usePersistentState(`${storagePrefix}_family`, INITIAL_FAMILY_PROFILES);
+  const [activeFamilyId, setActiveFamilyId] = useState('primary');
+  const [wearableState, setWearableState] = usePersistentState(`${storagePrefix}_wearables`, INITIAL_WEARABLE_STATE);
+  const [adherenceState, setAdherenceState] = usePersistentState(`${storagePrefix}_adherence`, buildInitialAdherenceState);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [installPromptEvent, setInstallPromptEvent] = useState(null);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      toast('Back online — cached records ready');
+    };
+    const onOffline = () => setIsOnline(false);
+    const onInstallPrompt = (e) => {
+      e.preventDefault();
+      setInstallPromptEvent(e);
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('beforeinstallprompt', onInstallPrompt);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('beforeinstallprompt', onInstallPrompt);
+    };
+  }, []);
+
+  const activeFamilyProfile = useMemo(
+    () => familyProfiles.find((p) => p.id === activeFamilyId) || familyProfiles[0] || { id: 'primary', name: userName, age: userAge, relation: 'Self' },
+    [familyProfiles, activeFamilyId, userName, userAge]
+  );
 
   // Social Feed & Persisted Comments
   const [feedPosts, setFeedPosts] = usePersistentState(`${storagePrefix}_feed`, INITIAL_FEED_POSTS);
@@ -878,9 +931,13 @@ export default function DashboardApp({
       label: 'Clinical care',
       items: [
         { id: 'doctors', label: 'Specialists', icon: <Stethoscope size={16} strokeWidth={1.5} /> },
+        { id: 'labs', label: 'Lab trends', icon: <TestTube2 size={16} strokeWidth={1.5} /> },
+        { id: 'vaccines', label: 'Vaccinations', icon: <Syringe size={16} strokeWidth={1.5} /> },
         { id: 'vault', label: 'Medical vault', icon: <FolderHeart size={16} strokeWidth={1.5} /> },
         { id: 'tools', label: 'Clinical tools', icon: <Calculator size={16} strokeWidth={1.5} /> },
         { id: 'donors', label: 'Blood donors', icon: <HeartHandshake size={16} strokeWidth={1.5} /> },
+        { id: 'family', label: 'Family', icon: <Users size={16} strokeWidth={1.5} /> },
+        { id: 'wearables', label: 'Wearables', icon: <Watch size={16} strokeWidth={1.5} /> },
       ],
     },
     {
@@ -1007,6 +1064,39 @@ export default function DashboardApp({
 
         {/* Right Controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {!isOnline && (
+            <span
+              className="mono"
+              style={{
+                fontSize: 11,
+                padding: '4px 8px',
+                borderRadius: 6,
+                background: 'var(--warning-soft)',
+                color: 'var(--warning)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+            >
+              <WifiOff size={12} strokeWidth={1.6} />
+              Offline
+            </span>
+          )}
+          {installPromptEvent && (
+            <button
+              type="button"
+              onClick={async () => {
+                installPromptEvent.prompt();
+                await installPromptEvent.userChoice.catch(() => {});
+                setInstallPromptEvent(null);
+              }}
+              className="hc-hide-mobile"
+              style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12 }}
+            >
+              <Download size={13} strokeWidth={1.6} />
+              <span>Install app</span>
+            </button>
+          )}
           {isGuest && (
             <button
               type="button"
@@ -1619,6 +1709,27 @@ export default function DashboardApp({
                           ))}
                         </div>
                       </Card>
+
+                      <MedicationAdherenceCard
+                        medications={medications}
+                        adherence={adherenceState}
+                        setAdherence={setAdherenceState}
+                        isGuest={isGuest}
+                        onRequireAuth={(label) => handleRequireSignIn(label, 'signup')}
+                        onMarkTaken={(medId) => {
+                          setMedications((prev) =>
+                            prev.map((m) => (m.id === medId ? { ...m, taken: true } : m))
+                          );
+                          setAdherenceState((prev) => ({
+                            ...prev,
+                            refillStock: {
+                              ...(prev.refillStock || {}),
+                              [medId]: Math.max(0, (prev.refillStock?.[medId] ?? 10) - 1),
+                            },
+                          }));
+                          toast('Dose marked taken & refill count updated');
+                        }}
+                      />
 
                       {/* Appointments & Quick Telehealth */}
                       <Card>
@@ -2436,6 +2547,7 @@ export default function DashboardApp({
                                 >
                                   Cancel
                                 </button>
+                                <AppointmentCalendarActions apt={apt} />
                               </div>
                             </div>
                           );
@@ -2605,6 +2717,92 @@ export default function DashboardApp({
             )}
 
             {/* 7. MEDICAL VAULT */}
+            {activeTab === 'labs' && (
+              <motion.div
+                key="labs"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="hc-scroll"
+                style={{ height: '100%', overflowY: 'auto', padding: isMobile ? '20px 16px 96px' : '24px 32px 64px' }}
+              >
+                <LabTrendsView
+                  readings={labReadings}
+                  setReadings={setLabReadings}
+                  isGuest={isGuest}
+                  onRequireAuth={(label) => handleRequireSignIn(label, 'signup')}
+                />
+              </motion.div>
+            )}
+
+            {activeTab === 'vaccines' && (
+              <motion.div
+                key="vaccines"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="hc-scroll"
+                style={{ height: '100%', overflowY: 'auto', padding: isMobile ? '20px 16px 96px' : '24px 32px 64px' }}
+              >
+                <VaccinationsView
+                  vaccinations={vaccinations}
+                  setVaccinations={setVaccinations}
+                  userAge={activeFamilyProfile?.age ?? userAge}
+                  userGender={metricsGender}
+                  isGuest={isGuest}
+                  onRequireAuth={(label) => handleRequireSignIn(label, 'signup')}
+                />
+              </motion.div>
+            )}
+
+            {activeTab === 'family' && (
+              <motion.div
+                key="family"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="hc-scroll"
+                style={{ height: '100%', overflowY: 'auto', padding: isMobile ? '20px 16px 96px' : '24px 32px 64px' }}
+              >
+                <FamilyProfilesView
+                  profiles={familyProfiles}
+                  setProfiles={setFamilyProfiles}
+                  activeProfileId={activeFamilyId}
+                  setActiveProfileId={setActiveFamilyId}
+                  isGuest={isGuest}
+                  onRequireAuth={(label) => handleRequireSignIn(label, 'signup')}
+                />
+              </motion.div>
+            )}
+
+            {activeTab === 'wearables' && (
+              <motion.div
+                key="wearables"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="hc-scroll"
+                style={{ height: '100%', overflowY: 'auto', padding: isMobile ? '20px 16px 96px' : '24px 32px 64px' }}
+              >
+                <WearablesSyncView
+                  wearableState={wearableState}
+                  setWearableState={setWearableState}
+                  currentMetrics={{ steps: dailySteps, sleepHours, waterLiters: waterGlasses * 0.25 }}
+                  onApplyMetrics={(updates) => {
+                    if (typeof updates.steps === 'number') setDailySteps(updates.steps);
+                    if (typeof updates.sleepHours === 'number') setSleepHours(updates.sleepHours);
+                    if (typeof updates.waterLiters === 'number') setWaterGlasses(Math.max(0, Math.round(updates.waterLiters / 0.25)));
+                  }}
+                  isGuest={isGuest}
+                  onRequireAuth={(label) => handleRequireSignIn(label, 'signup')}
+                />
+              </motion.div>
+            )}
+
             {activeTab === 'vault' && (
               <motion.div
                 key="vault"
@@ -2679,7 +2877,7 @@ export default function DashboardApp({
                     })}
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: 16 }}>
                     {vaultDocuments
                       .filter(
                         (d) =>
@@ -2687,7 +2885,7 @@ export default function DashboardApp({
                           (!vaultSearch || d.name.toLowerCase().includes(vaultSearch.toLowerCase()))
                       )
                       .map((doc) => (
-                        <Card key={doc.id} style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
+                        <Card key={doc.id} style={{ minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
                           <div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                               <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--text-muted)' }} />
@@ -2704,11 +2902,11 @@ export default function DashboardApp({
                             )}
                           </div>
 
-                          <div style={{ display: 'flex', gap: 8 }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
                             <button
                               type="button"
                               onClick={() => setPreviewDocument(doc)}
-                              style={{ ...btnSecondary, flex: isGuest ? 1 : undefined, height: 32, padding: '0 10px', fontSize: 12 }}
+                              style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12 }}
                             >
                               <Eye size={14} strokeWidth={1.5} />
                               <span>Preview</span>
@@ -2717,7 +2915,7 @@ export default function DashboardApp({
                               <button
                                 type="button"
                                 onClick={() => handleRequireSignIn('downloading or managing Medical Vault records')}
-                                style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12, opacity: 0.65 }}
+                                style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12, opacity: 0.65 }}
                               >
                                 <Lock size={13} strokeWidth={1.6} />
                                 <span>View only</span>
@@ -2726,8 +2924,17 @@ export default function DashboardApp({
                               <>
                                 <button
                                   type="button"
+                                  onClick={() => setShareModalDoc(doc)}
+                                  title="Create expiring share link"
+                                  style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12 }}
+                                >
+                                  <Link2 size={14} strokeWidth={1.5} />
+                                  <span>Share</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => handleDownloadDocument(doc)}
-                                  style={{ ...btnSecondary, flex: 1, height: 32, fontSize: 12 }}
+                                  style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12 }}
                                 >
                                   <Download size={14} strokeWidth={1.5} />
                                   <span>Download</span>
@@ -2738,9 +2945,10 @@ export default function DashboardApp({
                                     setVaultDocuments((prev) => prev.filter((d) => d.id !== doc.id));
                                     toast(`Removed ${doc.name}`);
                                   }}
-                                  style={{ ...btnSecondary, height: 32, padding: '0 10px', color: 'var(--negative)', borderColor: 'var(--border-hairline)' }}
+                                  style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12, color: 'var(--negative)', borderColor: 'var(--border-hairline)' }}
                                 >
-                                  Remove
+                                  <Trash2 size={13} strokeWidth={1.5} />
+                                  <span>Remove</span>
                                 </button>
                               </>
                             )}
@@ -4136,6 +4344,12 @@ export default function DashboardApp({
             onClose={() => setActiveVideoCallDoctor(null)}
             onSaveSummary={(doc) => setVaultDocuments((prev) => [doc, ...prev])}
           />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {!isGuest && shareModalDoc && (
+          <ShareDocumentModal doc={shareModalDoc} onClose={() => setShareModalDoc(null)} />
         )}
       </AnimatePresence>
 
